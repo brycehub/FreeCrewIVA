@@ -3,7 +3,7 @@ using FreeIva;
 using HarmonyLib;
 using UnityEngine;
 
-[assembly: KSPAssembly("FreeCrewIVA", 0, 1, 0)]
+[assembly: KSPAssembly("FreeCrewIVA", 0, 1, 1)]
 [assembly: KSPAssemblyDependency("FreeIva", 0, 2, 0)]
 
 namespace FreeCrewIVA
@@ -11,7 +11,7 @@ namespace FreeCrewIVA
 	[KSPAddon(KSPAddon.Startup.Instantly, true)]
 	public class Boot : MonoBehaviour
 	{
-		public const string Version = "0.1.0";
+		public const string Version = "0.1.1";
 
 		void Start()
 		{

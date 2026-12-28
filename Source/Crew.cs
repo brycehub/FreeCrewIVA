@@ -114,13 +114,28 @@ namespace FreeCrewIVA
 			if (Time.time > refreshAt) { refreshAt = Time.time + 0.5f; Refresh(); }
 
 			if (Ship.Duty != duty) ChangeDuty();
-			float budget = IsInside ? 1.2f : 0.5f;
+			float budget = IsInside ? 1.8f : 0.8f;
+			bool isMapping = false;
+			foreach (Place place in Places)
+			{
+				if (place.Grid.IsReady && place.NewSolids == null) continue;
+				if (place.Grid.Work(IsInside ? 2.5f : 1.5f)) foreach (Agent agent in Agents) if (agent.Place == place && agent.IsUp) agent.CheckWay();
+				isMapping = true;
+				break;
+			}
+			if (!isMapping) foreach (Place place in Places) if (!Things.FindNext(place)) break;
 			foreach (Agent agent in Agents) // one at a time is enough
 				if (agent.Flood != null && !agent.Flood.IsDone) { agent.Flood.Work(budget); break; }
 
 			for (int i = Agents.Count - 1; i >= 0; --i)
 			{
 				Agent agent = Agents[i];
+				if (agent.IsThere && !agent.IsValid)
+				{
+					if (agent.HiddenSince < 0) agent.HiddenSince = Time.time;
+					if (Time.time - agent.HiddenSince < 2) continue;
+				}
+				else agent.HiddenSince = -1;
 				if (!agent.IsValid) { Meetings.Forget(agent); if (agent.Kerbal != null && agent.Seat != null) agent.Snap(); Agents.RemoveAt(i); continue; }
 				if (IsPlayer(agent.Kerbal)) { if (agent.IsUp) agent.Snap(); else if (agent.Doing != null) agent.Quit(); agent.ReadyAt = Time.time + 2; continue; }
 				Place place = agent.IsUp ? agent.Place : PlaceOf(agent.Seat.internalModel);
@@ -160,7 +175,7 @@ namespace FreeCrewIVA
 				return;
 			}
 			if (before != Duty.Strapped) { Everyone(agent => agent.Snap()); }
-			Build();
+			Build(duty.ToString());
 			Everyone(agent => { if (!agent.IsUp) agent.ReadyAt = Time.time + Random.Range(0.3f, 7); });
 		}
 
@@ -168,7 +183,7 @@ namespace FreeCrewIVA
 
 		void Refresh()
 		{
-			string now = duty == Duty.Stand ? "stand" : "";
+			string now = "";
 			foreach (Part part in vessel.parts)
 			{
 				InternalModel cabin = part.internalModel;
@@ -187,19 +202,48 @@ namespace FreeCrewIVA
 				}
 			}
 			bool hasTipped = duty == Duty.Stand && Vector3.Angle(floorDown, Ship.Down) > 4;
-			if (now != known || hasTipped) { known = now; Build(); }
-			else if (Time.time > forgetAt)
+			if (now == known) changing = null;
+			else if (now != changing) { changing = now; changingSince = Time.time; }
+			// cabins that are gone for a moment only are no reason to start over
+			if (hasTipped || (now != known && (known == "" || Places.Count == 0 || Time.time - changingSince > 1)))
+			{
+				string before = known;
+				known = now;
+				changing = null;
+				Build(hasTipped ? "tipped" : before == "" ? "ship changed" : "cabins changed");
+			}
+			else if (now == known && Places.Count > 0) CheckFurniture();
+			if (now != known) return;
+			if (Time.time > forgetAt)
 			{
 				forgetAt = Time.time + 20;
-				foreach (Place place in Places) if (place.Grid != null) place.Grid.Forget(); // doors and furniture can move
+				foreach (Place place in Places) if (place.Grid.IsReady && place.NewSolids == null) place.Grid.Forget(); // doors can move
 			}
+		}
+
+		int looked;
+		string changing;
+		float changingSince;
+
+		// One cabin at a time: was something built, moved or taken away?
+		void CheckFurniture()
+		{
+			Place place = Places[looked++ % Places.Count];
+			if (!place.Grid.IsReady || place.NewSolids != null || !Solids.HasChanged(place, looked / Places.Count)) return;
+			Why = Time.time.ToString("0") + " furniture changed; " + Why;
+			place.NewSolids = new Solids(place);
+			place.Stuff.Clear();
+			place.Searched = 0;
 		}
 
 		static bool IsSpinning(InternalModuleFreeIva module) { return module.Centrifuge != null && Mathf.Abs(module.Centrifuge.CurrentSpinRate) > 0.5f && module.Centrifuge.IVARotationRoot != null
 			&& module.Centrifuge.IVARotationRoot.IsChildOf(module.internalModel.transform); } // the core in the middle stands still
 
-		void Build()
+		public string Why = ""; // the last few reasons for a new map
+
+		void Build(string reason)
 		{
+			Why = Time.time.ToString("0") + " " + reason + "; " + (Why.Length > 300 ? Why.Substring(0, 300) : Why);
 			Places.Clear();
 			floorDown = Ship.Down;
 			forgetAt = Time.time + 20;
@@ -223,8 +267,8 @@ namespace FreeCrewIVA
 			foreach (Place place in Places)
 			{
 				place.Grid = new Grid(place, duty == Duty.Stand || place.Ring != null);
+				place.Solids = new Solids(place);
 				place.FindDoorways();
-				Things.Find(place);
 			}
 			Everyone(agent => { agent.Flood = null; });
 		}
@@ -234,15 +278,37 @@ namespace FreeCrewIVA
 		// The place was made anew while somebody was up
 		void Move(Agent agent)
 		{
-			Vector3 middle = agent.Place == null || agent.Place.IsGone ? agent.Kerbal.transform.position : agent.Middle;
-			Place now = Places.FirstOrDefault(place => place.Ring == (agent.Place == null ? null : agent.Place.Ring) && place.Grid != null && place.Grid.Nearest(place.In(middle), 0.6f, false) != 0);
+			// the same kind of place, and it has to be where the kerbal is: a cabin may have started to spin
+			Vector3 at = agent.Kerbal.transform.position + agent.Kerbal.transform.up * Grid.Middle;
+			Place now = Places.FirstOrDefault(place => place.Ring == (agent.Place == null ? null : agent.Place.Ring) && place.Cabins.Any(cabin => cabin != null && place.Grid.IsIn(cabin, at)));
 			if (now == null || now.Grid.IsStanding != (agent.Place != null && agent.Place.Grid.IsStanding)) { agent.Snap(); return; }
 			agent.Settle(now);
 		}
 
 		public bool IsUp(ProtoCrewMember crew) { return Agents.Any(agent => agent.Crew == crew && agent.IsUp); }
 
-		public bool IsTaken(Place place, Vector3 at, Agent except, float distance)
+		// Where the others are who aren't on their way somewhere
+		public IEnumerable<Vector3> Standing(Agent except, Place place)
+		{
+			foreach (Agent other in Agents) if (other != except && other.Place == place && (other.State == State.Busy || other.State == State.Leaving)) yield return other.At;
+		}
+
+		// Somebody right in front, close enough to bump into
+		public Agent Ahead(Agent agent, Vector3 way)
+		{
+			foreach (Agent other in Agents)
+			{
+				if (other == agent || !other.IsUp || other.Place != agent.Place || agent.IsWith(other)) continue;
+				Vector3 gap = other.At - agent.At;
+				float distance = gap.magnitude;
+				if (distance > 0.42f || distance < 0.01f || Vector3.Dot(gap / distance, way) < 0.55f) continue;
+				return other;
+			}
+			return null;
+		}
+
+		// people: only who is there now, not where somebody is going
+		public bool IsTaken(Place place, Vector3 at, Agent except, float distance, bool people = false)
 		{
 			if (IsInside && InternalCamera.Instance != null) // right in the player's face is no good place either
 			{
@@ -254,7 +320,7 @@ namespace FreeCrewIVA
 			{
 				if (other == except || other.Place != place || !other.IsUp) continue;
 				if (Vector3.Distance(other.At, at) < distance) return true;
-				if (other.Planned != null && other.Planned.Spot != 0 && Vector3.Distance(place.Grid[other.Planned.Spot].At, at) < distance) return true;
+				if (!people && other.Planned != null && other.Planned.Spot != 0 && Vector3.Distance(place.Grid[other.Planned.Spot].At, at) < distance) return true;
 			}
 			return false;
 		}
@@ -349,15 +415,16 @@ namespace FreeCrewIVA
 			return null;
 		}
 
-		bool HasRoom(Agent agent, float radius) { return !Physics.OverlapSphere(agent.Place.Out(agent.At), radius, Place.Walls, QueryTriggerInteraction.Ignore).Any(collider => !Place.IsLoose(collider)) && !IsTaken(agent.Place, agent.At, agent, radius + 0.35f); }
+		bool HasRoom(Agent agent, float radius) { return !agent.Place.Solids.HasBall(agent.At, radius + 0.06f) && !Physics.OverlapSphere(agent.Place.Out(agent.At), radius, Place.Walls, QueryTriggerInteraction.Ignore).Any(collider => !Place.IsLoose(collider)) && !IsTaken(agent.Place, agent.At, agent, radius + 0.35f); }
 
 		int AnySpot(Agent agent, float distance)
 		{
-			for (int tries = 0; tries < 20; ++tries)
+			for (int tries = 0; tries < 30; ++tries)
 			{
 				int key = agent.Flood.Reached[Random.Range(0, agent.Flood.Reached.Count)];
 				Cell cell = agent.Place.Grid[key];
-				if (!cell.IsFree || cell.Door != null || Vector3.Distance(cell.At, agent.At) > distance + tries * 0.4f || agent.Place.IsDoorway(cell.At) || IsTaken(agent.Place, cell.At, agent, 0.5f)) continue;
+				if (!cell.IsFree || cell.IsLow || (!cell.IsRoomy && tries < 14) || cell.Door != null || Vector3.Distance(cell.At, agent.At) > distance + tries * 0.4f || agent.Place.IsDoorway(cell.At) || IsTaken(agent.Place, cell.At, agent, 0.5f)) continue;
+				if (!agent.IsStanding && agent.Place.Grid.Bumps(cell.At, agent.Place.InWay(agent.Seat.seatTransform.up)) > 0) continue;
 				return key;
 			}
 			return 0;
@@ -400,7 +467,7 @@ namespace FreeCrewIVA
 			facing = Quaternion.identity;
 			bool isWindow = thing.Kind == Kind.Window;
 			Vector3 up = agent.IsStanding ? place.UpAt(thing.At) : place.InWay(agent.Seat.seatTransform.up);
-			float away = isWindow ? 0.34f : thing.Kind == Kind.Device || thing.Kind == Kind.Nature ? 0.38f : 0.29f;
+			float away = isWindow ? 0.32f : thing.Kind == Kind.Device || thing.Kind == Kind.Nature ? 0.36f : 0.27f;
 			// the eyes go in front of a window, the shoulders in front of a button
 			Vector3 ideal = thing.At + thing.Inward * away - up * (isWindow ? 0.2f : 0.02f);
 			int best = 0;
@@ -412,7 +479,7 @@ namespace FreeCrewIVA
 				foreach (int key in agent.Flood.Reached)
 				{
 					Cell cell = place.Grid[key];
-					if (!cell.IsFree || cell.Door != null) continue;
+					if (!cell.IsFree || cell.IsLow || cell.Door != null) continue;
 					Vector3 gap = cell.At - ideal;
 					if (agent.IsStanding)
 					{
@@ -427,7 +494,7 @@ namespace FreeCrewIVA
 				}
 				if (candidate == 0) return 0;
 				Vector3 eyes = place.Out(place.Grid[candidate].At + up * 0.23f), target = place.Out(thing.At + thing.Inward * 0.06f);
-				if (Place.IsClear(eyes, target, true)) best = candidate;
+				if (Place.IsClear(eyes, target, true) && !place.Solids.HasBetween(place.In(eyes), place.In(target), 0.2f, 0.12f)) best = candidate;
 			}
 			if (best == 0) return 0;
 			Vector3 to = thing.At - (place.Grid[best].At + up * (isWindow ? 0.23f : 0.05f));
@@ -436,8 +503,16 @@ namespace FreeCrewIVA
 			if (to.sqrMagnitude < 0.0001f) to = -thing.Inward;
 			if (Vector3.Cross(to, up).sqrMagnitude < 0.0004f * to.sqrMagnitude) up = agent.Turn * Vector3.up; // straight above or below
 			facing = Quaternion.LookRotation(to, up);
-			if (!agent.IsStanding) facing = facing * Quaternion.Euler(0, 0, Random.Range(-22f, 22));
-			return best;
+			if (agent.IsStanding) return best;
+			float[] rolls = { Random.Range(-22f, 22), 0, 45, -45, 90, -90, 135, -135, 180 }; // whichever way the legs have room
+			foreach (float roll in rolls)
+			{
+				Quaternion turned = facing * Quaternion.Euler(0, 0, roll);
+				if (place.Grid.Bumps(place.Grid[best].At, turned * Vector3.up) > 0) continue;
+				facing = turned;
+				return best;
+			}
+			return 0;
 		}
 
 		// ---- the player ----

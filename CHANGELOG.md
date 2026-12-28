@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.1
+
+- They no longer walk or float through seats, lockers and other furniture. Many cabins only draw those, with nothing solid there, so now everything you can see is in the way.
+- They walk down the middle of the aisle, get out of a seat to the front or the side, and don't walk through each other.
+- Reaching for something is a quick push. Things higher up take both hands, and nobody stretches an arm up stiffly any more.
+- They hold on to a window with both hands.
+- They duck under low doorways, climb down from raised seats, and when two meet in a narrow aisle, one backs out.
+- Weightless, they turn so that their legs and head fit through as well.
+- They no longer give up on a longer way shortly before arriving, and heads turn to the side instead of bending backwards.
+- No more short freezes in very large ships.
+
 ## 0.1.0
 
 The first version.

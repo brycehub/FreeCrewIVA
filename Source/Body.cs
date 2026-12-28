@@ -18,6 +18,7 @@ namespace FreeCrewIVA
 		Vector3 keptHips, givenHips;
 		readonly Transform hips, neck, head, jaw, jawEnd;
 		readonly Transform[] arm = new Transform[2], elbow = new Transform[2], wrist = new Transform[2], tip = new Transform[2];
+		readonly List<Transform> back = new List<Transform>();
 		readonly SkinnedMeshRenderer[] skins;
 		readonly SkinnedMeshRenderer suit;
 		Quaternion closedJaw;
@@ -38,6 +39,8 @@ namespace FreeCrewIVA
 		// what to look at (world space), or nothing
 		public Vector3? Target;
 		public float Nod; // up and down, degrees
+		public bool WantsToDuck; // under a low doorway
+		float duck;
 		Quaternion glance = Quaternion.identity;
 		float interest;
 
@@ -71,6 +74,7 @@ namespace FreeCrewIVA
 				isLeg[i] = name == "bn_spA01" || name.Contains("_hip") || name.Contains("_knee") || name.Contains("_foot") || name.Contains("_ball");
 				if (name == "bn_spA01") hips = bones[i];
 				if (name == "bn_neck01") neck = bones[i];
+				if (name == "bn_spB01" || name == "bn_spc01" || name == "bn_spD01") back.Add(bones[i]);
 				if (name == "bn_headPivot_a01") head = bones[i];
 				for (int side = 0; side < 2; ++side)
 				{
@@ -145,6 +149,8 @@ namespace FreeCrewIVA
 		public Vector3 HeadAt { get { return head.position + head.TransformDirection(clips.Crown) * 0.12f * Root.lossyScale.y; } }
 		public Vector3 MouthAt { get { return head.position + (head.TransformDirection(clips.Nose) * 0.17f + head.TransformDirection(clips.Crown) * 0.06f) * Root.lossyScale.y; } }
 		public Vector3 HandAt(int side) { return tip[side] != null ? tip[side].position : wrist[side].position; }
+		public Vector3 HipsAt { get { return hips.position; } }
+		public Vector3 NeckAt { get { return neck.position; } }
 		public Transform Hand(int side) { return wrist[side]; }
 		public Vector3 Shoulder(int side) { return arm[side].position; }
 		public bool IsVisible { get { return suit == null || suit.isVisible; } }
@@ -212,11 +218,22 @@ namespace FreeCrewIVA
 				hips.localPosition = keptHips;
 			}
 
+			duck = Mathf.MoveTowards(duck, WantsToDuck ? 1 : 0, dt * 4);
+			if (duck > 0.01f && weight > 0) Duck(weight);
 			Look(dt);
-			for (int side = 0; side < 2; ++side) if (ReachWeight[side] > 0.01f) Grab(side);
+			for (int side = 0; side < 2; ++side) { if (ReachWeight[side] > 0.01f) Grab(side); if (weight > 0.3f || ReachWeight[side] > 0.01f) Relax(side); }
 			for (int i = 0; i < bones.Length; ++i) given[i] = bones[i].localRotation;
 			givenHips = hips.localPosition;
 			Chew();
+		}
+
+		// The back bends forward and the head goes down with it
+		void Duck(float weight)
+		{
+			float part = Mathf.SmoothStep(0, 1, duck) * weight;
+			Vector3 across = Root.right;
+			foreach (Transform bone in back) bone.rotation = Quaternion.AngleAxis(20 * part, across) * bone.rotation;
+			neck.rotation = Quaternion.AngleAxis(-12 * part, across) * neck.rotation;
 		}
 
 		void Look(float dt)
@@ -225,12 +242,12 @@ namespace FreeCrewIVA
 			Quaternion wanted = Quaternion.identity;
 			if (Target.HasValue)
 			{
-				Vector3 way = Target.Value - (head.position + head.TransformDirection(clips.Crown) * 0.1f), nose = head.TransformDirection(clips.Nose);
-				if (way.sqrMagnitude > 0.0001f)
-				{
-					wanted = Quaternion.RotateTowards(Quaternion.identity, Quaternion.FromToRotation(nose, way), 70);
-					wanted = Quaternion.Inverse(Root.rotation) * wanted * Root.rotation; // kept in the kerbal's own space, so turning around doesn't shake the head
-				}
+				Quaternion back = Quaternion.Inverse(Root.rotation); // in the kerbal's own space, so turning around doesn't shake the head
+				Vector3 way = back * (Target.Value - (head.position + head.TransformDirection(clips.Crown) * 0.1f)), nose = back * head.TransformDirection(clips.Nose);
+				float side = Mathf.Atan2(way.x, way.z) * Mathf.Rad2Deg, height = Mathf.Atan2(way.y, new Vector2(way.x, way.z).magnitude) * Mathf.Rad2Deg;
+				// like a neck does: to the side and a bit up or down. Whatever is behind stays behind.
+				if (way.sqrMagnitude > 0.0001f && Mathf.Abs(side) < 125 && Mathf.Abs(nose.y) < 0.9f)
+					wanted = Quaternion.Euler(-Mathf.Clamp(height, -45, 22), Mathf.Clamp(side, -65, 65), 0) * Quaternion.Inverse(Quaternion.LookRotation(nose));
 			}
 			glance = Quaternion.Slerp(glance, wanted, 1 - Mathf.Exp(-dt * 5));
 			if (interest <= 0.01f && Mathf.Abs(Nod) < 0.1f) return;
@@ -240,26 +257,63 @@ namespace FreeCrewIVA
 			head.rotation = turn * Quaternion.Inverse(part) * head.rotation;
 		}
 
-		// Two bones and a hand: bend the elbow until the distance is right, then swing the arm there
-		void Grab(int side)
+		// How far an arm may stretch, as a part of its length. The higher it points, the more the elbow has to bend:
+		// a straight arm in the air means something no kerbal wants to say.
+		public static float Longest(float elevation)
+		{
+			if (elevation <= -40) return 0.98f;
+			if (elevation <= -15) return Mathf.Lerp(0.98f, 0.84f, (elevation + 40) / 25);
+			if (elevation <= 5) return Mathf.Lerp(0.84f, 0.72f, (elevation + 15) / 20);
+			return Mathf.Lerp(0.72f, 0.58f, (elevation - 5) / 20);
+		}
+
+		public float Elevation(Vector3 way) { return Mathf.Asin(Mathf.Clamp(Vector3.Dot(way.normalized, Root.up), -1, 1)) * Mathf.Rad2Deg; }
+
+		// How far the arm is stretched right now, and how high it points
+		public void Measure(int side, out float stretched, out float elevation)
 		{
 			Vector3 shoulder = arm[side].position, joint = elbow[side].position, end = wrist[side].position;
-			float hand = Vector3.Distance(end, HandAt(side));
+			stretched = Vector3.Distance(shoulder, end) / (Vector3.Distance(shoulder, joint) + Vector3.Distance(joint, end));
+			elevation = Elevation(end - shoulder);
+		}
+
+		void Grab(int side)
+		{
+			Vector3 shoulder = arm[side].position, end = wrist[side].position;
 			Vector3 way = Reach[side] - shoulder;
-			Vector3 goal = Reach[side] - way.normalized * hand;
-			goal = Vector3.Lerp(end, goal, Mathf.SmoothStep(0, 1, ReachWeight[side]));
-			float upperArm = Vector3.Distance(shoulder, joint), foreArm = Vector3.Distance(joint, end);
-			float length = Mathf.Clamp(Vector3.Distance(shoulder, goal), Mathf.Abs(upperArm - foreArm) + 0.005f, upperArm + foreArm - 0.002f);
-			Vector3 axis = Vector3.Cross(shoulder - joint, end - joint);
-			if (axis.sqrMagnitude < 1e-8f) axis = Root.right;
-			float now = Vector3.Angle(shoulder - joint, end - joint);
-			float cosine = (upperArm * upperArm + foreArm * foreArm - length * length) / (2 * upperArm * foreArm);
-			float bend = Mathf.Acos(Mathf.Clamp(cosine, -1, 1)) * Mathf.Rad2Deg;
-			elbow[side].rotation = Quaternion.AngleAxis(bend - now, axis.normalized) * elbow[side].rotation;
-			arm[side].rotation = Quaternion.FromToRotation(wrist[side].position - shoulder, goal - shoulder) * arm[side].rotation;
+			Vector3 goal = Reach[side] - way.normalized * Vector3.Distance(end, HandAt(side));
+			Bend(side, Vector3.Lerp(end, goal, Mathf.SmoothStep(0, 1, ReachWeight[side])));
 			// the hand points where the arm goes
 			Vector3 fingers = HandAt(side) - wrist[side].position;
 			if (fingers.sqrMagnitude > 1e-8f) wrist[side].rotation = Quaternion.Slerp(Quaternion.identity, Quaternion.FromToRotation(fingers, way), 0.8f * ReachWeight[side]) * wrist[side].rotation;
+		}
+
+		// Whatever moved the arms, this comes last
+		void Relax(int side)
+		{
+			float stretched, elevation;
+			Measure(side, out stretched, out elevation);
+			if (stretched > Longest(elevation) + 0.01f) Bend(side, wrist[side].position);
+		}
+
+		// Puts the wrist there, or as far that way as the arm may stretch, with the elbow down and out
+		void Bend(int side, Vector3 goal)
+		{
+			Vector3 shoulder = arm[side].position, joint = elbow[side].position, end = wrist[side].position;
+			float upperArm = Vector3.Distance(shoulder, joint), foreArm = Vector3.Distance(joint, end);
+			Vector3 way = goal - shoulder;
+			float length = way.magnitude;
+			if (length < 1e-4f || upperArm < 1e-4f || foreArm < 1e-4f) return;
+			way /= length;
+			length = Mathf.Clamp(length, Mathf.Abs(upperArm - foreArm) + 0.01f, (upperArm + foreArm) * Longest(Elevation(way)));
+			Vector3 outward = Root.right * (side == 0 ? -1 : 1);
+			Vector3 sag = Vector3.ProjectOnPlane(-Root.up * 0.75f + outward * 0.65f, way);
+			if (sag.sqrMagnitude < 0.01f) sag = Vector3.ProjectOnPlane(outward - Root.forward * 0.3f, way);
+			float along = (length * length + upperArm * upperArm - foreArm * foreArm) / (2 * length);
+			float aside = Mathf.Sqrt(Mathf.Max(0, upperArm * upperArm - along * along));
+			Vector3 bent = shoulder + way * along + sag.normalized * aside;
+			arm[side].rotation = Quaternion.FromToRotation(joint - shoulder, bent - shoulder) * arm[side].rotation;
+			elbow[side].rotation = Quaternion.FromToRotation(wrist[side].position - elbow[side].position, shoulder + way * length - elbow[side].position) * elbow[side].rotation;
 		}
 
 		void Chew()
@@ -281,7 +335,8 @@ namespace FreeCrewIVA
 			wasEating = false;
 			ShowHelmet(true);
 			Loosen(false);
-			ReachWeight[0] = ReachWeight[1] = Mouth = Nod = 0;
+			ReachWeight[0] = ReachWeight[1] = Mouth = Nod = duck = 0;
+			WantsToDuck = false;
 			Target = null;
 		}
 	}

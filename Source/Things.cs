@@ -28,17 +28,20 @@ namespace FreeCrewIVA
 		class Pane { public Vector3 At, Way; public float Area, Size; }
 		static readonly Dictionary<int, List<Pane>> known = new Dictionary<int, List<Pane>>(); // by mesh, windows don't change
 
-		public static void Find(Place place)
+		static readonly Dictionary<string, int> kinds = new Dictionary<string, int>(); // by the name of the prop, -1: nothing to use
+
+		// One cabin at a time. True when all are done.
+		public static bool FindNext(Place place)
 		{
-			place.Stuff.Clear();
-			foreach (InternalModel cabin in place.Cabins)
-			{
-				if (cabin == null) continue;
-				Vector3 center = Center(cabin);
-				Props(place, cabin, center);
-				Windows(place, cabin, center);
-				Devices(place, cabin);
-			}
+			if (place.Searched >= place.Cabins.Count) return true;
+			InternalModel cabin = place.Cabins[place.Searched++];
+			if (cabin == null) return false;
+			int first = place.Stuff.Count;
+			Vector3 center = Center(cabin);
+			Props(place, cabin, center, first);
+			Windows(place, cabin, center, first);
+			Devices(place, cabin, center);
+			return false;
 		}
 
 		public static Vector3 Center(InternalModel cabin)
@@ -55,28 +58,34 @@ namespace FreeCrewIVA
 			return isFirst ? cabin.transform.position : all.center;
 		}
 
-		static void Props(Place place, InternalModel cabin, Vector3 center)
+		static int KindOf(string name)
+		{
+			int kind;
+			if (kinds.TryGetValue(name, out kind)) return kind;
+			kind = nothing.IsMatch(name) ? -1 : nature.IsMatch(name) ? (int)Kind.Nature : panels.IsMatch(name) ? (int)Kind.Panel : storage.IsMatch(name) ? (int)Kind.Storage : -1;
+			return kinds[name] = kind;
+		}
+
+		static void Props(Place place, InternalModel cabin, Vector3 center, int first)
 		{
 			foreach (InternalProp prop in cabin.props)
 			{
-				if (prop == null || string.IsNullOrEmpty(prop.propName) || !prop.gameObject.activeInHierarchy || nothing.IsMatch(prop.propName)) continue;
-				Kind kind;
-				if (nature.IsMatch(prop.propName)) kind = Kind.Nature;
-				else if (panels.IsMatch(prop.propName)) kind = Kind.Panel;
-				else if (storage.IsMatch(prop.propName)) kind = Kind.Storage;
-				else continue;
+				if (prop == null || string.IsNullOrEmpty(prop.propName) || !prop.gameObject.activeInHierarchy) continue;
+				int kind = KindOf(prop.propName);
+				if (kind < 0) continue;
 				Vector3 at = prop.transform.position;
 				Renderer picture = prop.GetComponentInChildren<Renderer>();
 				if (picture != null && picture.bounds.size.magnitude < 2) at = picture.bounds.center;
-				Add(place, kind, prop.propName, at, center);
+				Add(place, (Kind)kind, prop.propName, at, center, first);
 			}
 		}
 
-		static void Add(Place place, Kind kind, string name, Vector3 world, Vector3 center)
+		static void Add(Place place, Kind kind, string name, Vector3 world, Vector3 center, int first)
 		{
 			Vector3 at = place.In(world);
-			foreach (Thing other in place.Stuff) // buttons next to each other are one panel
+			for (int i = first; i < place.Stuff.Count; ++i) // buttons next to each other are one panel
 			{
+				Thing other = place.Stuff[i];
 				if (other.Kind != kind || Vector3.Distance(other.At, at) > 0.3f) continue;
 				other.Buttons.Add(at);
 				return;
@@ -87,10 +96,9 @@ namespace FreeCrewIVA
 		}
 
 		// FreeBuildIVA's equipment: the real part sits out of sight in the same spot as what's in the cabin
-		static void Devices(Place place, InternalModel cabin)
+		static void Devices(Place place, InternalModel cabin, Vector3 center)
 		{
 			if (cabin.part == null || cabin.part.internalModel != cabin) return;
-			Vector3 center = Center(cabin);
 			foreach (Part part in cabin.part.children)
 			{
 				PartModule module = part.Modules.Contains("ModuleCabinDevice") ? part.Modules["ModuleCabinDevice"] : null;
@@ -106,14 +114,20 @@ namespace FreeCrewIVA
 		}
 
 		// Windows have no name anybody could count on, but FreeIva draws them in a special order. Several can be one mesh.
-		static void Windows(Place place, InternalModel cabin, Vector3 center)
+		static void Windows(Place place, InternalModel cabin, Vector3 center, int first)
 		{
 			foreach (MeshRenderer renderer in cabin.GetComponentsInChildren<MeshRenderer>())
 			{
-				if (renderer.sharedMaterial == null || renderer.GetComponentInParent<FreeIvaHatch>() != null) continue;
-				string name = renderer.name.ToLowerInvariant();
-				bool isWindow = renderer.sharedMaterial.renderQueue == InternalModuleFreeIva.WINDOW_RENDER_QUEUE || ((name.Contains("window") || name.Contains("glass")) && !name.Contains("frame") && renderer.GetComponentInParent<InternalProp>() == null);
-				if (!isWindow || renderer.sharedMaterial.shader.name == "DepthMask") continue;
+				Material paint = renderer.sharedMaterial;
+				if (paint == null) continue;
+				bool isWindow = paint.renderQueue == InternalModuleFreeIva.WINDOW_RENDER_QUEUE;
+				if (!isWindow)
+				{
+					string name = renderer.name;
+					if (name.IndexOf("window", System.StringComparison.OrdinalIgnoreCase) < 0 && name.IndexOf("glass", System.StringComparison.OrdinalIgnoreCase) < 0) continue;
+					if (name.IndexOf("frame", System.StringComparison.OrdinalIgnoreCase) >= 0 || renderer.GetComponentInParent<InternalProp>() != null) continue;
+				}
+				if (paint.shader.name == "DepthMask" || renderer.GetComponentInParent<FreeIvaHatch>() != null) continue;
 				MeshFilter filter = renderer.GetComponent<MeshFilter>();
 				if (filter == null || filter.sharedMesh == null) continue;
 				foreach (Pane pane in Panes(filter.sharedMesh))
@@ -123,7 +137,7 @@ namespace FreeCrewIVA
 					if (Vector3.Dot(way, center - at) < 0) way = -way;
 					Vector3 here = place.In(at);
 					bool isKnown = false;
-					foreach (Thing other in place.Stuff) isKnown |= other.Kind == Kind.Window && Vector3.Distance(other.At, here) < 0.25f; // both sides of the same glass
+					for (int i = first; i < place.Stuff.Count; ++i) isKnown |= place.Stuff[i].Kind == Kind.Window && Vector3.Distance(place.Stuff[i].At, here) < 0.25f; // both sides of the same glass
 					if (!isKnown) place.Stuff.Add(new Thing { Kind = Kind.Window, Name = renderer.name, At = here, Inward = place.InWay(way), Size = pane.Size });
 				}
 			}

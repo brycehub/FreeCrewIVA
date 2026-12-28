@@ -68,7 +68,15 @@ namespace FreeCrewIVA
 			if (isUpsideDown && !agent.IsStanding && agent == One && Name == "Company") up = -up;
 			Vector3 way = Vector3.ProjectOnPlane(place.In(other.HeadAt) - place.In(agent.HeadAt), up);
 			if (way.sqrMagnitude < 0.0025f) return;
-			agent.Doing.Facing = Quaternion.LookRotation(way, up);
+			Quaternion facing = Quaternion.LookRotation(way, up);
+			if (!agent.IsStanding && place.Grid.IsReady && place.Grid.Bumps(agent.At, up) > 0) // the legs are in something: some other way around
+			{
+				if (agent.Doing.Facing.HasValue && place.Grid.Bumps(agent.At, agent.Doing.Facing.Value * Vector3.up) == 0) return;
+				foreach (float roll in new[] { 40f, -40, 80, -80, 120, -120, 180 })
+					if (place.Grid.Bumps(agent.At, facing * Quaternion.Euler(0, 0, roll) * Vector3.up) == 0) { agent.Doing.Facing = facing * Quaternion.Euler(0, 0, roll); return; }
+				if (place.Grid.Bumps(agent.At, agent.Up) == 0) { agent.Doing.Facing = agent.Turn; return; } // then only the head turns
+			}
+			agent.Doing.Facing = facing;
 		}
 	}
 
@@ -147,15 +155,15 @@ namespace FreeCrewIVA
 	// Without gravity every action has a reaction
 	public class HighFive : Meeting
 	{
-		public override float Apart { get { return 0.5f; } }
+		public override float Apart { get { return 0.46f; } }
 		bool isDone;
 
 		protected override void Play(float time, float dt)
 		{
-			Vector3 middle = (One.Body.Shoulder(1) + Two.Body.Shoulder(1)) / 2 + One.Body.Root.up * 0.1f;
+			Vector3 middle = (One.Body.Shoulder(1) + Two.Body.Shoulder(1)) / 2 + One.Body.Root.up * 0.05f;
 			foreach (Agent agent in Who)
 			{
-				Vector3 raised = agent.Body.Root.TransformPoint(new Vector3(0.12f, 0.52f, 0.12f));
+				Vector3 raised = agent.Body.Root.TransformPoint(new Vector3(0.14f, 0.47f, 0.1f));
 				agent.Body.Reach[1] = Vector3.Lerp(raised, middle, Mathf.SmoothStep(0, 1, (time - 0.8f) / 0.22f));
 				agent.Body.ReachWeight[1] = time < 1.1f ? Mathf.Clamp01(time * 2.5f) : Mathf.Clamp01(1.6f - time);
 			}
@@ -187,7 +195,7 @@ namespace FreeCrewIVA
 				Vector3 way = Vector3.ProjectOnPlane(agent.Place.In(eyes) - agent.At, up);
 				if (way.sqrMagnitude > 0.01f) Facing = Quaternion.LookRotation(way, up);
 			}
-			agent.Body.Reach[1] = Before(agent, 0.17f + 0.05f * Mathf.Sin(age * 11), 0.6f, 0.1f);
+			agent.Body.Reach[1] = Before(agent, 0.2f + 0.05f * Mathf.Sin(age * 12), 0.52f, 0.07f); // next to the head, elbow down
 			agent.Body.ReachWeight[1] = Mathf.Clamp01(Mathf.Min(age, Lasts - age) * 2.5f);
 		}
 	}
@@ -219,10 +227,11 @@ namespace FreeCrewIVA
 				foreach (int key in agent.Flood.Reached)
 				{
 					Cell cell = grid[key];
-					if (!cell.IsFree || cell.Door != null) continue;
+					if (!cell.IsFree || cell.IsLow || cell.Door != null) continue;
 					float distance = Vector3.Distance(cell.At, there), off = Mathf.Abs(distance - meeting.Apart) + Vector3.Distance(cell.At, agent.At) * 0.04f;
 					if (distance < meeting.Apart - 0.12f || off >= least || agent.Place.IsDoorway(cell.At)) continue;
 					if (Mathf.Abs(Vector3.Dot(cell.At - there, agent.IsStanding ? agent.Place.UpAt(there) : agent.Place.InWay(other.Kerbal.transform.up))) > 0.3f) continue;
+					if (!agent.IsStanding && grid.Bumps(cell.At, agent.Place.InWay(other.Kerbal.transform.up)) > 0) continue;
 					if (crew.IsTaken(agent.Place, cell.At, agent, 0.42f) || !Place.IsClear(agent.Place.Out(cell.At) + agent.Kerbal.transform.up * 0.2f, other.HeadAt)) continue;
 					least = off;
 					best = key;

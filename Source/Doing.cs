@@ -26,6 +26,13 @@ namespace FreeCrewIVA
 		// A hand that goes there, stays for a moment and comes back
 		protected static float Poke(float time, float length) { return Mathf.Clamp01(Mathf.Sin(Mathf.Clamp01(time / length) * Mathf.PI) * 1.6f); }
 
+		// Close enough and not above the head
+		protected static bool CanReach(Body body, int side, Vector3 at)
+		{
+			Vector3 way = at - body.Shoulder(side);
+			return way.magnitude < 0.36f * body.Root.lossyScale.y && body.Elevation(way) < 32;
+		}
+
 		// In front of the kerbal: right, up from the feet, ahead
 		protected static Vector3 Before(Agent agent, float right, float up, float ahead) { return agent.Body.Root.TransformPoint(new Vector3(right, up, ahead)); }
 	}
@@ -65,33 +72,30 @@ namespace FreeCrewIVA
 		public override void End(Agent agent) { agent.Body.Play("idle"); }
 	}
 
-	// At a window, looking out
+	// At a window, looking out, holding on with both hands
 	public class LookOut : Doing
 	{
 		readonly Thing window;
-		int hand;
-		Vector3 hold;
 		public override bool HoldsStill { get { return true; } }
 
 		public LookOut(Thing window, int spot, Quaternion facing) { this.window = window; Spot = spot; Facing = facing; Lasts = Random.Range(9f, 20); }
 
-		public override void Begin(Agent agent)
-		{
-			window.User = agent;
-			hand = Random.Range(0, 2);
-			Vector3 side = agent.Turn * Vector3.right * (hand == 0 ? -1 : 1);
-			hold = window.At + side * Mathf.Min(0.16f, window.Size * 0.5f + 0.02f) + window.Inward * 0.02f;
-		}
+		public override void Begin(Agent agent) { window.User = agent; }
 
 		public override void Tick(Agent agent, float dt)
 		{
 			base.Tick(agent, dt);
+			Body body = agent.Body;
 			Vector3 at = agent.Place.Out(window.At);
-			agent.Body.Target = at - agent.Place.OutWay(window.Inward) * 2 + agent.Body.Root.right * Mathf.Sin(age * 0.35f) * 1.2f + agent.Body.Root.up * Mathf.Sin(age * 0.23f) * 0.6f;
-			Vector3 grip = agent.Place.Out(hold);
-			bool canReach = Vector3.Distance(grip, agent.Body.Shoulder(hand)) < 0.33f;
-			agent.Body.Reach[hand] = grip;
-			agent.Body.ReachWeight[hand] = Mathf.MoveTowards(agent.Body.ReachWeight[hand], canReach && age < Lasts - 0.6f ? 1 : 0, dt * 2);
+			body.Target = at - agent.Place.OutWay(window.Inward) * 2 + body.Root.right * Mathf.Sin(age * 0.35f) * 1.2f + body.Root.up * Mathf.Sin(age * 0.23f) * 0.6f;
+			float wide = Mathf.Clamp(window.Size * 0.5f, 0.1f, 0.15f);
+			Vector3 edge = at + agent.Place.OutWay(window.Inward) * 0.02f - body.Root.up * 0.1f;
+			bool canReach = CanReach(body, 0, edge - body.Root.right * wide) && CanReach(body, 1, edge + body.Root.right * wide);
+			for (int side = 0; side < 2; ++side)
+			{
+				body.Reach[side] = edge + body.Root.right * (side == 0 ? -wide : wide);
+				body.ReachWeight[side] = Mathf.MoveTowards(body.ReachWeight[side], canReach && age < Lasts - 0.6f ? 1 : 0, dt * 2);
+			}
 		}
 
 		public override void End(Agent agent) { if (window.User == agent) window.User = null; }
@@ -101,9 +105,9 @@ namespace FreeCrewIVA
 	public class Tinker : Doing
 	{
 		readonly Thing thing;
-		int hand;
 		float started = -1, length, pause = 0.4f;
 		Vector3 target;
+		readonly bool[] uses = new bool[2];
 		GameObject tool;
 		public override bool HoldsStill { get { return true; } }
 
@@ -121,22 +125,42 @@ namespace FreeCrewIVA
 		{
 			base.Tick(agent, dt);
 			Body body = agent.Body;
-			if (started < 0 && age > pause && age < Lasts - 1)
-			{
-				started = age;
-				length = Random.Range(0.7f, 1.4f);
-				Vector3 at = thing.Buttons.Count > 0 ? thing.Buttons[Random.Range(0, thing.Buttons.Count)] : thing.At + Random.insideUnitSphere * 0.07f;
-				target = agent.Place.Out(at);
-				hand = tool != null ? 1 : Vector3.Distance(target, body.Shoulder(0)) < Vector3.Distance(target, body.Shoulder(1)) ? 0 : 1;
-			}
+			if (started < 0 && age > pause && age < Lasts - 1) Next(agent);
 			body.Target = target;
-			for (int side = 0; side < 2; ++side) if (side != hand || started < 0) body.ReachWeight[side] = Mathf.MoveTowards(body.ReachWeight[side], 0, dt * 4);
-			if (started >= 0)
+			for (int side = 0; side < 2; ++side)
 			{
-				body.Reach[hand] = target;
-				body.ReachWeight[hand] = Poke(age - started, length);
-				if (age - started > length) { started = -1; pause = age + Random.Range(0.1f, 0.9f); }
+				if (started < 0 || !uses[side]) { body.ReachWeight[side] = Mathf.MoveTowards(body.ReachWeight[side], 0, dt * 6); continue; }
+				bool isBoth = uses[0] && uses[1];
+				body.Reach[side] = target + (isBoth ? body.Root.right * (side == 0 ? -0.05f : 0.05f) : Vector3.zero);
+				body.ReachWeight[side] = Poke(age - started, length);
 			}
+			if (started < 0 || age - started <= length) return;
+			started = -1;
+			pause = age + Random.Range(0.15f, 1.1f);
+		}
+
+		// A quick push with one hand, or with both for something higher up. Too high or too far: just a look.
+		void Next(Agent agent)
+		{
+			Body body = agent.Body;
+			uses[0] = uses[1] = false;
+			for (int tries = 0; tries < 4; ++tries)
+			{
+				Vector3 at = agent.Place.Out(thing.Buttons.Count > 0 ? thing.Buttons[Random.Range(0, thing.Buttons.Count)] : thing.At + Random.insideUnitSphere * 0.07f);
+				target = at;
+				bool left = CanReach(body, 0, at), right = CanReach(body, 1, at);
+				if (!left && !right) continue;
+				bool isHigh = body.Elevation(at - body.Shoulder(0)) > 0 || body.Elevation(at - body.Shoulder(1)) > 0;
+				if (isHigh && !(left && right)) continue;
+				int near = Vector3.Distance(at, body.Shoulder(0)) < Vector3.Distance(at, body.Shoulder(1)) ? 0 : 1;
+				if (tool != null) near = 1;
+				bool isBoth = left && right && (isHigh || Random.value < 0.3f);
+				uses[0] = isBoth || near == 0;
+				uses[1] = isBoth || near == 1;
+				break;
+			}
+			started = age;
+			length = uses[0] || uses[1] ? Random.Range(0.4f, 0.65f) : 0.9f;
 		}
 
 		public override void End(Agent agent)
