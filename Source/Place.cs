@@ -363,8 +363,9 @@ namespace FreeCrewIVA
 			return 0;
 		}
 
-		// Where to get out of a seat, and to come back to: in front of it or beside it, not over the backrest
-		public int BySeat(Vector3 eyes, Vector3 ahead, Vector3 up, float reach)
+		// Where to get out of a seat, and to come back to: in front of it or beside it, not over the backrest and not up on the table
+		// not: cells that turned out to lead nowhere. within: only where one can get to
+		public int BySeat(Vector3 eyes, Vector3 ahead, Vector3 up, float reach, HashSet<int> not = null, Flood within = null)
 		{
 			Vector3 middle = Rounded(eyes);
 			float most = reach / Step, least = float.MaxValue;
@@ -375,11 +376,13 @@ namespace FreeCrewIVA
 				if (offset.magnitude * Step - 0.15f > least) break;
 				Vector3 spot = middle + offset;
 				int key = Key((int)spot.x, (int)spot.y, (int)spot.z);
+				if ((not != null && not.Contains(key)) || (within != null && !within.Has(key))) continue;
 				Cell cell = this[key];
 				if (!cell.IsFree || cell.Door != null) continue;
 				Vector3 way = cell.At - eyes, flat = Vector3.ProjectOnPlane(way, up);
 				float front = flat.magnitude < 0.05f ? 1 : Vector3.Dot(flat.normalized, ahead);
 				float cost = way.magnitude + (front < -0.35f ? 1.5f : front < 0.1f ? 0.12f : 0) + (cell.IsRoomy ? 0 : 0.1f);
+				if (IsStanding) cost += Mathf.Clamp(Vector3.Dot(way, up) + 0.2f, 0, 0.3f) * 1.5f; // the floor rather than the table
 				if (!IsStanding && cost < least) cost += Bumps(cell.At, up) * 0.12f; // room for the legs as well
 				if (cost >= least) continue;
 				Vector3 head = cell.At + (IsStanding ? up * 0.23f : Vector3.zero);

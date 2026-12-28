@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- Kerbals sitting at a table get up again. The closest free spot could be the top of the table: they stayed in their seats for good, or stood on a larger table and couldn't get down.
+- On the way back they head for a spot next to the seat that they can really walk to.
+
 ## 0.1.1
 
 - They no longer walk or float through seats, lockers and other furniture. Many cabins only draw those, with nothing solid there, so now everything you can see is in the way.

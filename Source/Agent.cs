@@ -61,10 +61,30 @@ namespace FreeCrewIVA
 
 		Vector3 SeatMiddle { get { return Seat.seatTransform.TransformPoint(Seat.kerbalOffset) + Seat.seatTransform.up * Grid.Middle; } }
 		// The cell to get up into, and to sit down from
-		int SeatDoor(Place place)
+		int SeatDoor(Place place, HashSet<int> not = null, Flood within = null)
 		{
 			Vector3 up = place.InWay(Seat.seatTransform.up);
-			return place.Grid.BySeat(place.In(SeatEyes), place.InWay(Seat.seatTransform.forward), up, place.Grid.IsStanding ? 1.35f : 1.1f);
+			return place.Grid.BySeat(place.In(SeatEyes), place.InWay(Seat.seatTransform.forward), up, place.Grid.IsStanding ? 1.35f : 1.1f, not, within);
+		}
+
+		const int Enough = 40; // cells to move about in. With less than that around a spot, there may be a better one to get up into
+		readonly HashSet<int> tried = new HashSet<int>();
+		Flood widest;
+
+		void ForgetTried() { tried.Clear(); widest = null; }
+
+		// Whether one is clearly the better place to stand up in: more room, and the floor rather than a table
+		static bool IsBetter(Flood one, Flood other)
+		{
+			float rise = 0;
+			if (one.Grid.IsStanding) rise = Height(one) - Height(other);
+			return one.Reached.Count > other.Reached.Count * (rise < -0.12f ? 0.4f : rise > 0.12f ? 5 : 2);
+		}
+
+		static float Height(Flood flood)
+		{
+			Vector3 at = flood.Grid[flood.Reached[0]].At;
+			return Vector3.Dot(at, flood.Grid.Place.UpAt(at));
 		}
 
 		public Vector3 SeatEyes { get { return Seat.seatTransform.TransformPoint(Seat.kerbalOffset) + Seat.seatTransform.rotation * Kerbal.eyeInitialPos; } }
@@ -305,13 +325,22 @@ namespace FreeCrewIVA
 			if (Flood == null || Flood.Grid != place.Grid)
 			{
 				// FreeIva lets the player out at the seat's eyes too, so there is always some room there
-				int start = SeatDoor(place);
-				if (start == 0) { Trouble = "no room to get out"; ReadyAt = Time.time + 20; return; }
-				Flood = new Flood(place.Grid, start, Crew_.Standing(this, place));
+				if (widest != null && widest.Grid != place.Grid) ForgetTried();
+				int start = SeatDoor(place, tried);
+				if (start != 0) { Flood = new Flood(place.Grid, start, Crew_.Standing(this, place)); return; }
+				if (widest == null) { Trouble = "no room to get out"; ForgetTried(); ReadyAt = Time.time + 20; return; }
+				if (widest.Reached.Count < 6) { Trouble = "no room to move"; ForgetTried(); ReadyAt = Time.time + 30; return; }
+				Flood = widest; // a small cabin, that's all there is
+			}
+			if (!Flood.IsDone && Flood.Reached.Count < Enough) return; // enough to get up, the rest can wait
+			if (Flood.Reached.Count < Enough && Flood != widest)
+			{
+				// a dead end, like the top of a table: look for a better spot, and take this one only if there is none
+				if (widest == null || IsBetter(Flood, widest)) widest = Flood;
+				tried.UnionWith(Flood.Reached);
+				Flood = null;
 				return;
 			}
-			if (!Flood.IsDone && Flood.Reached.Count < 40) return; // enough to get up, the rest can wait
-			if (Flood.Reached.Count < 6) { Trouble = "no room to move"; Flood = null; ReadyAt = Time.time + 30; return; }
 			if (Body.Prepare(duty == Duty.Stand ? "idle" : "suspended") || (duty == Duty.Stand && Body.Prepare("wkC_forward"))) return;
 			Quit();
 			Place = place;
@@ -329,6 +358,7 @@ namespace FreeCrewIVA
 			Vector3 face = Vector3.ProjectOnPlane(leaveTo - leaveFrom, newUp);
 			if (face.sqrMagnitude < 0.01f) face = Vector3.ProjectOnPlane(ahead, newUp);
 			goalTurn = Quaternion.LookRotation(face, newUp);
+			ForgetTried();
 			if (!place.Grid.IsStanding && place.Grid.Bumps(leaveTo, newUp) > 0)
 				foreach (float roll in new[] { 45f, -45, 90, -90, 135, -135, 180 })
 				{
@@ -415,7 +445,7 @@ namespace FreeCrewIVA
 				Grid grid = Place.Grid;
 				if (Flood == null || Flood.Grid != grid) { Flood = NewFlood(); if (Flood == null) { Drift(ship, dt, Vector3.zero, true); if (since > 1) Sit(); return; } }
 				if (!Flood.IsDone) { Flood.Work(1.5f); Drift(ship, dt, Vector3.zero, true); return; }
-				int seat = SeatDoor(Place);
+				int seat = SeatDoor(Place, null, Flood);
 				path = seat == 0 ? null : Flood.PathTo(seat);
 				if (path == null) { Sit(); return; }
 				next = 0;
